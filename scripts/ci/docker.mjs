@@ -25,7 +25,7 @@ const envFile = join(directory, 'compose.env');
 const override = join(directory, 'fixture.json');
 const revision = process.env.DESK_BUILD_REVISION;
 if (revision) assert.match(revision, /^[0-9a-f]{40}$/);
-const release = revision ? `sha-${revision}` : `test-${id}`;
+const release = `test-${id}`;
 const artifactDir = resolve('test-results/docker');
 mkdirSync(artifactDir, { recursive: true });
 const engine = spawnSync('docker', ['version'], { encoding: 'utf8', windowsHide: true });
@@ -61,9 +61,32 @@ const redact = (text) => {
 let commandLeak = false;
 copyFileSync('notion.mapping.example.json', join(directory, 'notion.mapping.json'));
 writeFileSync(envFile, '');
+// Exercise the distribution layout from a directory with no compose.prod.yaml.
+const deployedCompose = join(directory, 'compose.yaml');
+copyFileSync('compose.prod.yaml', deployedCompose);
+for (const script of ['docker/operations.mjs', 'release/verify.mjs']) {
+  mkdirSync(join(directory, 'scripts', script.split('/')[0]), { recursive: true });
+  copyFileSync(join('scripts', script), join(directory, 'scripts', script));
+}
+const localImages = join(directory, 'local-images.json');
+writeFileSync(
+  localImages,
+  JSON.stringify({
+    services: Object.fromEntries(
+      ['web', 'worker'].map((role) => [
+        role,
+        { image: 'ghcr.io/kencir/personal-desk-' + role + ':' + release },
+      ]),
+    ),
+  }),
+);
 const env = {
   ...process.env,
   RELEASE_TAG: release,
+  // The base file requires registry digests. Only this disposable project's override uses local build tags.
+  WEB_DIGEST: 'sha256:' + '0'.repeat(64),
+  WORKER_DIGEST: 'sha256:' + '0'.repeat(64),
+  DESK_COMPOSE_FILE: deployedCompose,
   PROD_SECRET_DIR: secrets,
   PROD_CONFIG_DIR: directory,
   WEB_PORT: '0',
@@ -118,7 +141,9 @@ const base = (name = project) => [
   '-p',
   name,
   '-f',
-  'compose.prod.yaml',
+  deployedCompose,
+  '-f',
+  localImages,
 ];
 const dc = (...args) => run('docker', [...base(), ...args]);
 const query = (text, name = project) =>
@@ -142,7 +167,7 @@ const operations = (operation, argument, name = project) =>
   run(
     process.execPath,
     ['scripts/docker/operations.mjs', operation, ...(argument ? [argument] : [])],
-    { env: { ...env, DESK_PROJECT: name } },
+    { cwd: directory, env: { ...env, DESK_PROJECT: name } },
   );
 const inspect = (container) => JSON.parse(run('docker', ['inspect', container]))[0];
 async function until(check, label, timeout = 90000) {
@@ -202,6 +227,23 @@ try {
   run('docker', ['version']);
   run('docker', ['compose', 'version']);
   const config = JSON.parse(dc('--profile', 'worker', 'config', '--format', 'json'));
+  // Classic Docker stores only one platform per index locally. For an explicitly
+  // selected platform, exercise its immutable child in the disposable project.
+  const platform = process.env.DOCKER_DEFAULT_PLATFORM;
+  if (platform) {
+    assert.match(platform, /^linux\/(amd64|arm64)$/);
+    const ref = config.services.postgres.image;
+    assert.match(ref, /@sha256:[0-9a-f]{64}$/);
+    const index = JSON.parse(run('docker', ['buildx', 'imagetools', 'inspect', '--raw', ref]));
+    const children = index.manifests.filter(
+      (m) => m.platform.os + '/' + m.platform.architecture === platform,
+    );
+    assert.equal(children.length, 1);
+    assert.match(children[0].digest, /^sha256:[0-9a-f]{64}$/);
+    const overrides = JSON.parse(readFileSync(localImages, 'utf8'));
+    overrides.services.postgres = { image: ref.split('@')[0] + '@' + children[0].digest };
+    writeFileSync(localImages, JSON.stringify(overrides));
+  }
   assert.deepEqual(Object.keys(config.services).sort(), ['postgres', 'web', 'worker']);
   assert.equal((config.services.postgres.ports ?? []).length, 0);
   assert.deepEqual(config.services.worker.profiles, ['worker']);
@@ -220,6 +262,8 @@ try {
       'build',
       '--load',
       '--provenance=false',
+      '--no-cache-filter',
+      'os-base',
       '--file',
       role === 'web' ? 'apps/web/Dockerfile' : 'apps/worker/Dockerfile',
       '--target',
@@ -230,9 +274,26 @@ try {
       `org.opencontainers.image.revision=${revision ?? 'local'}`,
       '--tag',
       image,
+      ...(revision ? ['--tag', `ghcr.io/kencir/personal-desk-${role}:sha-${revision}`] : []),
       '.',
     ]);
   }
+  writeFileSync(
+    join(artifactDir, 'images.json'),
+    JSON.stringify(
+      {
+        ...Object.fromEntries(
+          ['web', 'worker', 'maintenance'].map((role) => [
+            role,
+            `ghcr.io/kencir/personal-desk-${role}:${release}`,
+          ]),
+        ),
+        postgres: config.services.postgres.image,
+      },
+      null,
+      2,
+    ),
+  );
   evidence.push('Web/Worker/maintenance images built');
   for (const role of ['web', 'worker', 'maintenance']) {
     const image = `ghcr.io/kencir/personal-desk-${role}:${release}`;
@@ -319,7 +380,7 @@ try {
   assert.notEqual(disabled.status, 0);
   assert.ok(disabled.stdout.includes('notion_worker_disabled'));
   assert.equal(query('select count(*) from sync_runs'), '0');
-  const once = () =>
+  const once = (complete = false) =>
     dc(
       'run',
       '--rm',
@@ -330,6 +391,8 @@ try {
       'DESK_DOCKER_TEST=true',
       '-e',
       'NOTION_WORKER_ENABLED=true',
+      '-e',
+      'DESK_FIXTURE_COMPLETE=' + complete,
       'worker',
       ...workerArgs,
       '--once',
@@ -468,6 +531,14 @@ try {
   assert.equal((await fetch(`${origin}/api/health/ready`)).status, 200);
   evidence.push('DB failure/recovery and named-volume down/up persistence verified');
 
+  assert.ok(once(true).includes('"status":"success"'));
+  assert.ok(once(true).includes('"status":"success"'));
+  assert.equal(
+    query(
+      "select count(*) from activities where type='project.completed' and dedup_key is not null",
+    ),
+    '1',
+  );
   const archive = join(directory, 'database.dump');
   operations('backup', archive);
   run('docker', [...base(restoreProject), 'up', '-d', '--wait', 'postgres']);
@@ -484,11 +555,12 @@ try {
   const secondRestore = spawnSync(
     process.execPath,
     ['scripts/docker/operations.mjs', 'restore', archive],
-    { env: { ...env, DESK_PROJECT: restoreProject }, encoding: 'utf8' },
+    { cwd: directory, env: { ...env, DESK_PROJECT: restoreProject }, encoding: 'utf8' },
   );
   assert.notEqual(secondRestore.status, 0);
+  assert.match(secondRestore.stderr, /restore_requires_empty_database/);
   evidence.push(
-    'Backup manifest/checksum and isolated restore verified; nonempty restore rejected',
+    'Restored all 13 tables, including nonempty activity/dedup and cursor, from distributed compose.yaml; nonempty restore rejected',
   );
 } catch (error) {
   console.error(redact(error.message));

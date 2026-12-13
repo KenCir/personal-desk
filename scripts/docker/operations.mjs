@@ -10,6 +10,7 @@ import {
   statSync,
 } from 'node:fs';
 import { resolve } from 'node:path';
+import { verifiedRelease } from '../release/verify.mjs';
 
 // Host-side operations: no shell interpolation and no implicit .env fallback.
 const [operation, argument] = process.argv.slice(2);
@@ -89,8 +90,15 @@ async function checksum(path) {
 }
 try {
   if (operation === 'migrate' || operation === 'roles') {
-    if (!release || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(release))
-      throw new Error('release_required');
+    const fixtureId = /^desk-(?:test|restore)-([a-z0-9]+-[0-9a-f]{6})$/.exec(project)?.[1];
+    const localFixture = fixtureId && release === 'test-' + fixtureId;
+    let maintenanceImage = 'ghcr.io/kencir/personal-desk-maintenance:' + release;
+    if (!localFixture) {
+      const fields = verifiedRelease(process.env.DESK_PUBLISH_RUN, release?.replace(/^sha-/, ''));
+      for (const [key, value] of Object.entries(fields))
+        if (process.env[key] !== value) throw new Error('release_environment_mismatch');
+      maintenanceImage += '@' + fields.MAINTENANCE_DIGEST;
+    }
     assertPostgres();
     const workers = docker(
       [
@@ -139,7 +147,7 @@ try {
       'WEB_DATABASE_URL_FILE=/run/secrets/web_database_url',
       '-e',
       'WORKER_DATABASE_URL_FILE=/run/secrets/worker_database_url',
-      `ghcr.io/kencir/personal-desk-maintenance:${release}${process.env.MAINTENANCE_DIGEST ? '@' + process.env.MAINTENANCE_DIGEST : ''}`,
+      maintenanceImage,
       operation,
     ]);
   } else if (operation === 'backup') {

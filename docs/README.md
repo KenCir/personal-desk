@@ -2,7 +2,7 @@
 
 このディレクトリには、Personal Deskの設計・仕様に関するドキュメントを配置する。
 
-Production運用: [起動・更新・Worker制御](operations/production.md)、[Backup/Restore](operations/backup-restore.md)、[実装・検証状況](operations/validation.md)。承認済みの段階計画は[Production実装計画](production-deployment-plan.md)を参照。
+本番方針は [k3s 引き継ぎと修復記録](operations/review-remediation.md) に記載する。Docker Compose の [隔離起動手順](operations/production.md) と [Backup/Restore](operations/backup-restore.md) は開発・検証用。旧 Compose 計画と当時の試験結果は履歴として保存する。
 
 ドキュメントは責務ごとに以下の3種類へ分離する。
 

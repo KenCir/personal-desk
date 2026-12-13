@@ -1,4 +1,4 @@
-# Production configuration. See docs/operations/production.md before first use.
+# Isolated validation using published images. See docs/operations/production.md before first use.
 # Use alone: never merge with the development compose.yaml.
 name: personal-desk-prod
 
@@ -10,7 +10,7 @@ x-logging: &logging
 
 services:
   postgres:
-    image: postgres:18-alpine
+    image: postgres:18.7-alpine3.25@sha256:28d7b78a525431923d3d0131e6c35b0daea76c6f05d764fecfadc72f6203e607
     mem_limit: 768m
     cpus: 1.0
     restart: unless-stopped
@@ -34,7 +34,7 @@ services:
     logging: *logging
 
   web:
-    image: ghcr.io/kencir/personal-desk-web:${RELEASE_TAG:?Set an immutable release identifier}${WEB_DIGEST:+@${WEB_DIGEST}}
+    image: ghcr.io/kencir/personal-desk-web:${RELEASE_TAG:?Set an immutable release identifier}@${WEB_DIGEST:?Run release verification}
     mem_limit: 512m
     cpus: 0.75
     init: true
@@ -69,7 +69,7 @@ services:
     logging: *logging
 
   worker:
-    image: ghcr.io/kencir/personal-desk-worker:${RELEASE_TAG:?Set an immutable release identifier}${WORKER_DIGEST:+@${WORKER_DIGEST}}
+    image: ghcr.io/kencir/personal-desk-worker:${RELEASE_TAG:?Set an immutable release identifier}@${WORKER_DIGEST:?Run release verification}
     mem_limit: 512m
     cpus: 0.5
     profiles: [worker]

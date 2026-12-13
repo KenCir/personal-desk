@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '26.13.0'
+          node-version-file: '.node-version'
           package-manager-cache: false
       - name: Build and exercise the three native images
         run: |
@@ -68,6 +68,40 @@ jobs:
       contents: read
       packages: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Install checksum-pinned Trivy
+        run: bash scripts/ci/container/install-trivy.sh
+      - name: Scan immutable staging digests before promoting any role
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          TRIVY_CACHE_DIR: ${{ runner.temp }}/trivy
+        run: |
+          set -euo pipefail
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          pg=$(awk '$1 == "image:" && $2 ~ /^postgres:/ { print $2 }' compose.prod.yaml)
+          for arch in amd64 arm64; do
+            inputs=$(jq -n --arg pg "$pg" '{postgres:$pg}')
+            for role in web worker maintenance; do
+              repo="ghcr.io/kencir/personal-desk-$role"
+              docker buildx imagetools inspect "$repo:stage-$GITHUB_RUN_ID-$arch" > stage.txt
+              digest=$(awk '$1 == "Digest:" {print $2; exit}' stage.txt)
+              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+              inputs=$(jq --arg role "$role" --arg ref "$repo@$digest" '.[$role]=$ref' <<<"$inputs")
+            done
+            echo "$inputs" > "inputs-$arch.json"
+            python3 scripts/ci/container/scan.py "$arch" "inputs-$arch.json" --release-revision "$DESK_BUILD_REVISION"
+          done
+      - name: Preserve OS audit evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-os-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/container-scan/
+          if-no-files-found: error
+          retention-days: 30
       - name: Assemble and verify release
         env:
           GHCR_TOKEN: ${{ github.token }}
@@ -81,8 +115,8 @@ jobs:
             ref="$repo:$tag"
             declare -A staged
             for arch in amd64 arm64; do
-              docker buildx imagetools inspect "$repo:stage-$GITHUB_RUN_ID-$arch" >stage.txt
-              staged[$arch]=$(awk '$1 == "Digest:" {print $2; exit}' stage.txt)
+              scanned=$(jq -er --arg role "$role" '.images[$role].reference' "test-results/container-scan/$arch/summary.json")
+              staged[$arch]=${scanned#"$repo"@}
               [[ "${staged[$arch]}" =~ ^sha256:[0-9a-f]{64}$ ]]
             done
             if ! docker buildx imagetools inspect "$ref" >inspect.txt 2>inspect.err; then
