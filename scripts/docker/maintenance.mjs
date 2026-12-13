@@ -10,7 +10,10 @@ try {
   const [identity] = await sql`select current_database() as db, current_user as role`;
   if (identity.db !== 'personal_desk' || identity.role !== 'personal_desk') throw new Error();
   if (command === 'migrate') {
-    const result = spawnSync('pnpm', ['db:migrate'], { stdio: 'inherit', env: process.env });
+    const result = spawnSync('./node_modules/.bin/drizzle-kit', ['migrate'], {
+      cwd: new URL('../../packages/database/', import.meta.url),
+      stdio: 'inherit',
+    });
     if (result.status !== 0) throw new Error();
   } else if (command === 'roles') {
     const urls = [
