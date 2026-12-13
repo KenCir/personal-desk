@@ -355,3 +355,30 @@ describe('Notion PostgreSQL writer', () => {
     expect((await readSnapshot(db)).projects).toEqual([]);
   }, 15000);
 });
+
+it.each([
+  [
+    'missing',
+    'delete from drizzle.__drizzle_migrations where id=(select max(id) from drizzle.__drizzle_migrations)',
+  ],
+  [
+    'newer schema',
+    "insert into drizzle.__drizzle_migrations(hash,created_at) values ('future',4000000000000)",
+  ],
+  ['timestamp', 'update drizzle.__drizzle_migrations set created_at=created_at+1'],
+  ['hash', "update drizzle.__drizzle_migrations set hash='different'"],
+  ['application order', 'update drizzle.__drizzle_migrations set id=-id'],
+])('rejects incompatible migration history: %s', async (_reason, change) => {
+  const history = await client.query('select * from drizzle.__drizzle_migrations order by id');
+  try {
+    await client.exec(change);
+    expect((await preflight(db)).ready).toBe(false);
+  } finally {
+    await client.exec('delete from drizzle.__drizzle_migrations');
+    for (const row of history.rows as { id: number; hash: string; created_at: number }[])
+      await client.query(
+        'insert into drizzle.__drizzle_migrations(id,hash,created_at) values ($1,$2,$3)',
+        [row.id, row.hash, row.created_at],
+      );
+  }
+});

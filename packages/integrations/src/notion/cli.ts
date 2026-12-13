@@ -108,6 +108,7 @@ async function main() {
   try {
     const check = await preflight(connection.db, target.database);
     print({ preflight: check });
+    if (!check.ready) process.exitCode = 1;
   } finally {
     await connection.close();
   }

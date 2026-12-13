@@ -32,11 +32,14 @@ Entity・Activity・Cursor／Baseline・成功／Partial Run・Integration Healt
 
 ## 削除とReconciliation
 
-Data Source Queryのactive／archivedをそれぞれ全ページ取得する。Normalizerは親Data Source・Page ID・更新時刻を検証した`archived=true`または`in_trash=true`だけを削除シグナルとして渡す。古い更新時刻、同一IDの矛盾、不正な親からのシグナルは使用しない。
+API は `2026-03-11` に固定する。Active と Archive を別々に全ページ取得し、全応答で `request_status` を検査する。1万件で打ち切られた場合は Run を failed、Health を error にし、その取得結果を破棄する。定期 Worker は終了する。対象を縮小して手動再実行するまで Entity・Activity・Baseline・Watermark は直前の確定値を保持する。[Notion の取得上限](https://developers.notion.com/guides/data-apis/query-large-data-sources)
 
-一覧から消えただけのEntityは、正常なFullでも削除しない。既知のlive Entityについて`missing_from_full_sync_retained`をWarningへ記録する。403／404、共有権限変更、取得途中の失敗を削除へ変換しない。失敗した取得は全体を破棄し、既存Cacheを保持する。
+大量データへの次の拡張では同一の差分条件・Archive selector を保ち、作成時刻の半開区間に分割して全区間を収集する。境界時刻に同一値が集中して分割できない場合は失敗させる。すべての区間の完全性とページ ID の一貫性を確認した後に一括保存する。
 
-明示削除は対象Entityの`deleted_at`のみを設定する。Projectの子を連鎖削除せず、Activityを削除しない。Read Layerの既存フィルターで削除済みProjectとその画面リンクを除外する。削除済みEntityの再公開は自動復元せず`existing_soft_deleted_entity`として報告する。復元機能は別判断とする。
+- Active は `is_archived=false` かつ `in_trash=false`。Archive は `is_archived=true`、Trash は `in_trash=true`。削除済みを示す応答でも親 Data Source・ID・更新時刻は検証する。
+- Trash は一覧に含まれない。完全な Full 取得で消えた既知 ID は個別取得する。明示的な Archive・Trash を確認できればその行だけを Soft Delete する。個別取得が 403・404 の場合は応答コードを区別した Warning、取得できても単に一覧に無い場合は消失 Warning を記録して行を保持する。404 からは共有解除と不存在を区別できない。Data Source 自体の権限エラーや取得障害は Run を失敗させる。[Query 仕様](https://developers.notion.com/reference/query-a-data-source)
+- その Scope で観測済みの Notion 行を非表示にしたときだけ、Cursor metadata に種類・外部 ID・内部 ID と削除時刻を記録する。再公開時は同じ識別子、削除時刻、親、同等以降の Provider 更新時刻を確認し、同じ内部 ID・Slug のまま復元する。復元そのものから過去の Activity を再生成しない。子と既存履歴は保持する。旧 Cursor や手動削除に復元の証拠がなければ人による確認が必要。
+- 初見の Archive は現役データに取り込まない。同じ ID の矛盾した観測、古い取得、異なる親・Scope を削除・復元の根拠にしない。
 
 Deadline解除は既存Synthetic Milestoneをcancelledへ変更する。GitHub URL解除は既存Resourceを保持してWarningにする。
 
@@ -55,7 +58,7 @@ Workerは明示有効化が必要。5分ごとのIncremental、6時間ごとのF
 - Poll間の全中間遷移は取得できない。Activityは観測できた状態変化を示す。
 - ID一覧は既存Cursor metadataに保持するv0.1向け方式。大量データで専用の所属テーブルが必要になった場合は別途計測して拡張する。
 - Propertyの不正行は保持してPartialとする。BaselineとWatermarkを進めないため、修正されるまで再取得される。
-- 自動復元、Notionへの書き戻し、Webhook、本番のサービス登録、DB Migrationの自動適用は行わない。
+- Notionへの書き戻し、Webhook、本番のサービス登録、DB Migrationの自動適用は行わない。
 
 ## 検証
 

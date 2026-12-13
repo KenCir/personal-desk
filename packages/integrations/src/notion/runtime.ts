@@ -3,7 +3,7 @@ import { withNotionSession } from '@personal-desk/database';
 import { assertTarget, databaseTarget, NOTION_VERSION } from './config';
 import { NotionCollector } from './collector';
 import { collectNotion, synchronize } from './sync';
-import { preflight } from './writer';
+import { preflight, inspectSchemaHistory } from './writer';
 import { NotionSyncError, safeIssue, type Mapping, type SourceIds, type SyncMode } from './types';
 
 function canonical(value: unknown): unknown {
@@ -44,6 +44,8 @@ export async function runNotionSync(options: {
       const guard: typeof assertHeld = async (tx) => {
         if (options.signal?.aborted) throw new NotionSyncError('notion_sync_aborted');
         await assertHeld(tx);
+        if (tx && !(await inspectSchemaHistory(tx, target.database)).ready)
+          throw new NotionSyncError('migration_required_before_sync');
       };
       const client = new NotionCollector(options.token, { signal: options.signal });
       return synchronize({

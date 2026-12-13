@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, lte, or, sql } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT, PgTransactionConfig } from 'drizzle-orm/pg-core';
 import { v7 as uuidv7 } from 'uuid';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
@@ -14,7 +14,7 @@ import {
 import { planSync, type Plan, type Snapshot } from './plan';
 import { activityPlan } from './activity';
 import { reconciliationPlan } from './reconcile';
-import { findIntegration, integrationName, readState, saveState } from './state';
+import { archiveMarkerKey, findIntegration, integrationName, readState, saveState } from './state';
 
 export type WriteTransaction = Pick<
   PgDatabase<PgQueryResultHKT, typeof s>,
@@ -39,48 +39,58 @@ function rows(result: unknown): Record<string, unknown>[] {
   throw new NotionSyncError('invalid_database_result');
 }
 export async function preflight(db: SyncDatabase, expectedDatabase?: string) {
-  return db.transaction(
-    async (tx) => {
-      const identity = rows(await tx.execute(sql`select current_database() as database`))[0];
-      if (expectedDatabase && identity.database !== expectedDatabase)
-        throw new NotionSyncError('database_identity_mismatch');
-      const statuses = rows(
+  return db.transaction((tx) => inspectSchemaHistory(tx, expectedDatabase), {
+    accessMode: 'read only',
+  });
+}
+export async function inspectSchemaHistory(
+  tx: Pick<WriteTransaction, 'execute'>,
+  expectedDatabase?: string,
+) {
+  const identity = rows(await tx.execute(sql`select current_database() as database`))[0];
+  if (expectedDatabase && identity.database !== expectedDatabase)
+    throw new NotionSyncError('database_identity_mismatch');
+  const statuses = rows(
+    await tx.execute(
+      sql`select enumlabel from pg_enum join pg_type on pg_enum.enumtypid = pg_type.oid join pg_namespace on pg_type.typnamespace = pg_namespace.oid where typname = 'task_status' and nspname = 'public' order by enumsortorder`,
+    ),
+  ).map((r) => String(r.enumlabel));
+  const exists = rows(
+    await tx.execute(sql`select to_regclass('drizzle.__drizzle_migrations')::text as name`),
+  )[0]?.name;
+  const migrations = exists
+    ? rows(
         await tx.execute(
-          sql`select enumlabel from pg_enum join pg_type on pg_enum.enumtypid = pg_type.oid join pg_namespace on pg_type.typnamespace = pg_namespace.oid where typname = 'task_status' and nspname = 'public' order by enumsortorder`,
+          sql`select hash, created_at from drizzle.__drizzle_migrations order by id`,
         ),
-      ).map((r) => String(r.enumlabel));
-      const exists = rows(
-        await tx.execute(sql`select to_regclass('drizzle.__drizzle_migrations')::text as name`),
-      )[0]?.name;
-      const migrations = exists
-        ? rows(
-            await tx.execute(
-              sql`select hash, created_at from drizzle.__drizzle_migrations order by created_at`,
-            ),
-          ).map((r) => ({ hash: String(r.hash), createdAt: String(r.created_at) }))
-        : [];
-      const expected = readMigrationFiles({
-        migrationsFolder: fileURLToPath(new URL('../../../database/drizzle', import.meta.url)),
-      });
-      const pending = expected
-        .filter(
-          (entry) =>
-            !migrations.some(
-              (applied) =>
-                applied.hash === entry.hash && applied.createdAt === String(entry.folderMillis),
-            ),
-        )
-        .map((entry) => ({ hash: entry.hash, createdAt: String(entry.folderMillis) }));
-      return {
-        database: String(identity.database),
-        taskStatuses: statuses,
-        migrations,
-        pending,
-        ready: statuses.includes('waiting') && pending.length === 0,
-      };
-    },
-    { accessMode: 'read only' },
-  );
+      ).map((r) => ({ hash: String(r.hash), createdAt: String(r.created_at) }))
+    : [];
+  const expected = readMigrationFiles({
+    migrationsFolder: fileURLToPath(new URL('../../../database/drizzle', import.meta.url)),
+  });
+  const pending = expected
+    .filter(
+      (entry) =>
+        !migrations.some(
+          (applied) =>
+            applied.hash === entry.hash && applied.createdAt === String(entry.folderMillis),
+        ),
+    )
+    .map((entry) => ({ hash: entry.hash, createdAt: String(entry.folderMillis) }));
+  return {
+    database: String(identity.database),
+    taskStatuses: statuses,
+    migrations,
+    pending,
+    ready:
+      statuses.includes('waiting') &&
+      migrations.length === expected.length &&
+      expected.every(
+        (entry, index) =>
+          migrations[index].hash === entry.hash &&
+          migrations[index].createdAt === String(entry.folderMillis),
+      ),
+  };
 }
 export async function readSnapshot(tx: WriteTransaction): Promise<Snapshot> {
   const [areas, projects, tasks, milestones, resources] = await Promise.all([
@@ -108,9 +118,9 @@ export async function previewPlan(
   return db.transaction(
     async (tx) => {
       const snapshot = await readSnapshot(tx);
-      const plan = planSync(batch, snapshot, now);
       const integration = ids ? await findIntegration(tx, ids) : undefined;
       const { state } = await readState(tx, integration?.id, options.fingerprint ?? '');
+      const plan = planSync(batch, snapshot, now, undefined, state.archivedBySync);
       const activities = activityPlan(plan, snapshot, state, integration?.id ?? 'preview');
       const reconciliation = reconciliationPlan(
         batch,
@@ -151,7 +161,12 @@ export async function applyPlan(tx: WriteTransaction, plan: Plan) {
                 updatedAt: values.updatedAt,
               }
             : values,
-        setWhere: and(eq(s.areas.id, id), isNull(s.areas.deletedAt)),
+        setWhere: and(
+          eq(s.areas.id, id),
+          item.restoringFrom
+            ? eq(s.areas.deletedAt, item.restoringFrom)
+            : isNull(s.areas.deletedAt),
+        ),
       })
       .returning({ id: s.areas.id });
     if (result[0]?.id !== id) throw new NotionSyncError('concurrent_entity_change');
@@ -171,7 +186,12 @@ export async function applyPlan(tx: WriteTransaction, plan: Plan) {
                 updatedAt: values.updatedAt,
               }
             : values,
-        setWhere: and(eq(s.projects.id, id), isNull(s.projects.deletedAt)),
+        setWhere: and(
+          eq(s.projects.id, id),
+          item.restoringFrom
+            ? eq(s.projects.deletedAt, item.restoringFrom)
+            : isNull(s.projects.deletedAt),
+        ),
       })
       .returning({ id: s.projects.id });
     if (result[0]?.id !== id) throw new NotionSyncError('concurrent_entity_change');
@@ -191,7 +211,12 @@ export async function applyPlan(tx: WriteTransaction, plan: Plan) {
                 updatedAt: values.updatedAt,
               }
             : values,
-        setWhere: and(eq(s.tasks.id, id), isNull(s.tasks.deletedAt)),
+        setWhere: and(
+          eq(s.tasks.id, id),
+          item.restoringFrom
+            ? eq(s.tasks.deletedAt, item.restoringFrom)
+            : isNull(s.tasks.deletedAt),
+        ),
       })
       .returning({ id: s.tasks.id });
     if (result[0]?.id !== id) throw new NotionSyncError('concurrent_entity_change');
@@ -300,8 +325,8 @@ export async function applyBatch(
     await options.assertHeld?.(tx);
     await lock(tx);
     const snapshot = await readSnapshot(tx);
-    const plan = planSync(batch, snapshot, now);
     const { state, watermark } = await readState(tx, run.integrationId, options.fingerprint ?? '');
+    const plan = planSync(batch, snapshot, now, undefined, state.archivedBySync);
     const activities = activityPlan(plan, snapshot, state, run.integrationId);
     const { deletions, warnings } = reconciliationPlan(
       batch,
@@ -314,7 +339,7 @@ export async function applyBatch(
     await applyPlan(tx, plan);
     for (const deletion of deletions) {
       const table = s[deletion.source];
-      await tx
+      const changed = await tx
         .update(table)
         .set({
           deletedAt: now,
@@ -323,8 +348,16 @@ export async function applyBatch(
           sourceUpdatedAt: deletion.sourceUpdatedAt,
         })
         .where(
-          and(eq(table.id, deletion.id), eq(table.provider, 'notion'), isNull(table.deletedAt)),
-        );
+          and(
+            eq(table.id, deletion.id),
+            eq(table.provider, 'notion'),
+            eq(table.externalId, deletion.externalId),
+            isNull(table.deletedAt),
+            or(isNull(table.sourceUpdatedAt), lte(table.sourceUpdatedAt, deletion.sourceUpdatedAt)),
+          ),
+        )
+        .returning({ id: table.id });
+      if (changed.length !== 1) throw new NotionSyncError('concurrent_entity_change');
     }
     let activitiesCreated = 0;
     for (const activity of activities) {
@@ -342,6 +375,16 @@ export async function applyBatch(
     const status = plan.issues.length ? (accepted ? 'partial' : 'failed') : 'success';
     const error = plan.issues.length ? JSON.stringify(plan.issues.slice(0, 100)) : null;
     const nextState = structuredClone(state);
+    nextState.archivedBySync ??= {};
+    for (const deletion of deletions)
+      nextState.archivedBySync[
+        archiveMarkerKey(deletion.source, deletion.externalId, deletion.id)
+      ] = now;
+    for (const source of sourceKinds)
+      for (const item of plan[source])
+        delete nextState.archivedBySync[
+          archiveMarkerKey(source, item.values.externalId!, item.values.id!)
+        ];
     nextState.revision++;
     nextState.retryNotBefore = null;
     for (const source of sourceKinds)
@@ -376,6 +419,8 @@ export async function applyBatch(
         metadata: {
           sources: run.ids,
           activitiesCreated,
+          archived: deletions.filter((item) => item.reason === 'archive').length,
+          trashed: deletions.filter((item) => item.reason === 'trash').length,
           baselineEstablished: !!nextState.baselineAt,
           counts: plan.counts,
           issues: plan.issues.slice(0, 100),

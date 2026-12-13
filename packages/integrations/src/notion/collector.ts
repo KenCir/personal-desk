@@ -115,6 +115,20 @@ export class NotionCollector {
   getDataSource(id: string) {
     return this.request(`data_sources/${notionId(id)}`);
   }
+  async getMissingPage(id: string) {
+    try {
+      const page = await this.request('pages/' + notionId(id));
+      if (notionId(page.id) !== id) throw new NotionSyncError('unexpected_page_identity');
+      if (page.in_trash === true || page.is_archived === true) return { page };
+      return { warning: 'missing_from_full_sync_retained' };
+    } catch (error) {
+      if (error instanceof NotionSyncError) {
+        if (error.code === 'notion_http_403') return { warning: 'missing_page_forbidden_retained' };
+        if (error.code === 'notion_http_404') return { warning: 'missing_page_not_found_retained' };
+      }
+      throw error;
+    }
+  }
   private async list(path: string, body?: JsonObject): Promise<unknown[]> {
     const result: unknown[] = [];
     let cursor: string | undefined;
@@ -131,6 +145,13 @@ export class NotionCollector {
             ...(cursor ? { start_cursor: cursor } : {}),
           })
         : await this.request(`${path}?${query}`);
+      if (page.request_status !== undefined) {
+        const status = object(page.request_status).type;
+        if (status !== 'complete')
+          throw new NotionSyncError(
+            status === 'incomplete' ? 'notion_query_incomplete' : 'invalid_request_status',
+          );
+      }
       result.push(...array(page.results));
       if (page.has_more === false) return result;
       if (
@@ -167,7 +188,7 @@ export class NotionCollector {
     for (const value of pages) {
       const page = object(value);
       if (page.object !== 'page') throw new NotionSyncError('unexpected_data_source_item');
-      if (page.in_trash === true || page.archived === true) continue;
+      if (page.in_trash === true || page.is_archived === true) continue;
       for (const property of Object.values(object(page.properties))) {
         const prop = object(property);
         if (!selected.has(string(prop.id))) continue;

@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 export interface ScheduledResult {
   status: string;
   retryNotBefore?: string;
+  issues?: readonly { code: string }[];
 }
 /** Await each invocation: elapsed intervals never accumulate overlapping jobs. */
 export async function schedule(options: {
@@ -21,6 +22,8 @@ export async function schedule(options: {
   while (!options.signal.aborted) {
     const result = await options.run();
     options.report?.(result);
+    if (result.issues?.some((issue) => issue.code === 'notion_query_incomplete'))
+      throw new Error('notion_query_incomplete');
     if (options.once || options.signal.aborted) return;
     const retryAt = result.retryNotBefore ? Date.parse(result.retryNotBefore) : 0;
     const next = Math.max(now() + options.intervalMs, Number.isFinite(retryAt) ? retryAt : 0);

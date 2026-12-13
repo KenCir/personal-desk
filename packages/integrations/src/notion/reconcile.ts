@@ -10,6 +10,7 @@ import type { Plan, Snapshot } from './plan';
 import type { SyncState } from './state';
 
 export interface Deletion {
+  reason: 'trash' | 'archive';
   source: SourceKind;
   id: string;
   externalId: string;
@@ -28,7 +29,8 @@ export function reconciliationPlan(
     const old = snapshot[tombstone.source].find(
       (row) => row.provider === 'notion' && row.externalId === tombstone.externalId,
     );
-    if (!old || old.deletedAt) continue;
+    if (!old || old.deletedAt || !state.known[tombstone.source].includes(tombstone.externalId))
+      continue;
     if (
       old.sourceUpdatedAt &&
       Temporal.Instant.compare(tombstone.sourceUpdatedAt, old.sourceUpdatedAt) < 0
@@ -63,7 +65,11 @@ export function reconciliationPlan(
           (row) => row.provider === 'notion' && row.externalId === externalId,
         );
         if (old && !old.deletedAt && !seen.has(externalId))
-          warnings.push({ code: 'missing_from_full_sync_retained', source, externalId });
+          warnings.push(
+            batch.missingPageWarnings?.find(
+              (issue) => issue.source === source && issue.externalId === externalId,
+            ) ?? { code: 'missing_from_full_sync_retained', source, externalId },
+          );
       }
     }
   }

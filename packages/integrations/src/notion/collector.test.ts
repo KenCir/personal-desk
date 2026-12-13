@@ -162,3 +162,29 @@ describe('read-only Notion collector', () => {
     ).rejects.toThrow('invalid_pagination');
   });
 });
+
+it.each([403, 404])('preserves a missing known page when retrieve returns %i', async (status) => {
+  const fetch = vi.fn(async () => Response.json({}, { status }));
+  const collector = new NotionCollector('test', { fetch, intervalMs: 0 });
+  expect(await collector.getMissingPage(id(1))).toEqual({
+    warning: status === 403 ? 'missing_page_forbidden_retained' : 'missing_page_not_found_retained',
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('requires an explicit lifecycle signal on individual retrieval and checks the requested identity', async () => {
+  const item = page(id(4), 'tasks', {});
+  const client = new NotionCollector('test', {
+    fetch: async () => Response.json(item),
+    intervalMs: 0,
+  });
+  expect(await client.getMissingPage(id(4))).toEqual({
+    warning: 'missing_from_full_sync_retained',
+  });
+  item.is_archived = true;
+  expect(await client.getMissingPage(id(4))).toEqual({ page: item });
+  item.is_archived = false;
+  item.in_trash = true;
+  expect(await client.getMissingPage(id(4))).toEqual({ page: item });
+  await expect(client.getMissingPage(id(5))).rejects.toThrow('unexpected_page_identity');
+});

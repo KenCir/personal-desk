@@ -76,7 +76,12 @@ async function main() {
   }
 }
 main().catch((error) => {
-  const known = ['notion_worker_disabled', 'invalid_worker_arguments', 'invalid_worker_interval'];
+  const known = [
+    'notion_worker_disabled',
+    'invalid_worker_arguments',
+    'invalid_worker_interval',
+    'notion_query_incomplete',
+  ];
   print({
     status: 'failed',
     error:

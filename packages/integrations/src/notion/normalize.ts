@@ -211,11 +211,17 @@ export function normalizeBatch(
         externalId = notionId(page.id);
         if (seen.has(externalId)) throw new NotionSyncError('duplicate_page_in_collection');
         seen.add(externalId);
-        if (page.in_trash === true || page.archived === true) {
+        if (page.in_trash === true || page.is_archived === true) {
           // Validate parent and source timestamp before trusting a deletion signal.
-          (batch.tombstones ??= []).push({ ...common(page, source, ids), source });
+          (batch.tombstones ??= []).push({
+            ...common(page, source, ids),
+            source,
+            reason: page.in_trash === true ? 'trash' : 'archive',
+          });
           continue;
         }
+        if (page.is_archived !== false || page.in_trash !== false)
+          throw new NotionSyncError('unknown_page_lifecycle');
         if (source === 'areas') batch.areas.push(normalizeArea(page, refs, ids));
         if (source === 'projects') batch.projects.push(normalizeProject(page, refs, mapping, ids));
         if (source === 'tasks') batch.tasks.push(normalizeTask(page, refs, mapping, ids));
@@ -231,5 +237,14 @@ export function normalizeBatch(
         (issue) => issue.source === entry.source && issue.externalId === entry.externalId,
       ),
   );
+  for (const source of sourceKinds) {
+    const duplicates = new Set(
+      batch.issues
+        .filter((issue) => issue.source === source && issue.code === 'duplicate_page_in_collection')
+        .map((issue) => issue.externalId),
+    );
+    for (let index = batch[source].length - 1; index >= 0; index--)
+      if (duplicates.has(batch[source][index].externalId)) batch[source].splice(index, 1);
+  }
   return batch;
 }

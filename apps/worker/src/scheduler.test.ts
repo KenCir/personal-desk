@@ -57,3 +57,14 @@ it('once exits without sleeping; stop during a wait does not start another invoc
   await schedule({ signal: controller.signal, intervalMs: 300000, once: false, run, sleep });
   expect(run).toHaveBeenCalledTimes(2);
 });
+
+it('stops polling after a capped query until an operator restarts the worker', async () => {
+  const run = vi.fn(async () => ({
+    status: 'failed',
+    issues: [{ code: 'notion_query_incomplete' }],
+  }));
+  await expect(
+    schedule({ run, intervalMs: 300000, once: false, signal: new AbortController().signal }),
+  ).rejects.toThrow('notion_query_incomplete');
+  expect(run).toHaveBeenCalledTimes(1);
+});

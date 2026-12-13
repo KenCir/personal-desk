@@ -41,6 +41,7 @@ export function activityPlan(plan: Plan, snapshot: Snapshot, state: SyncState, s
   };
   for (const { values: value } of plan.projects) {
     const old = snapshot.projects.find((row) => row.id === value.id);
+    if (old?.deletedAt) continue;
     const at = value.sourceUpdatedAt!;
     if (!old) {
       if (
@@ -104,6 +105,7 @@ export function activityPlan(plan: Plan, snapshot: Snapshot, state: SyncState, s
     const old = snapshot.tasks.find((row) => row.id === value.id);
     if (
       !old ||
+      old.deletedAt ||
       old.status === 'done' ||
       value.status !== 'done' ||
       !['high', 'urgent'].includes(value.priority ?? '')

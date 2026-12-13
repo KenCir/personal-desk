@@ -3,37 +3,10 @@ import { expect, it, vi } from 'vitest';
 import { NotionCollector } from './collector';
 import { collectNotion } from './sync';
 import { defaultMapping } from './config';
-import { fixturePages, fixtureSchemas, ids } from './fixtures';
-import type { SourceKind } from './types';
+import { fixtureTransport, ids } from './fixtures';
 
 function transport() {
-  const pages = fixturePages();
-  const schemas = fixtureSchemas();
-  return vi.fn(async (url: string) => {
-    const kind = Object.entries(ids).find(([, id]) => url.includes(id))![0] as SourceKind;
-    if (url.endsWith('/query'))
-      return Response.json({ results: pages[kind], has_more: false, next_cursor: null });
-    const schema = schemas.find((s) => s.source === kind)!;
-    return Response.json({
-      object: 'data_source',
-      id: ids[kind],
-      parent: { database_id: schema.databaseId },
-      properties: Object.fromEntries(
-        schema.properties.map((p) => [
-          p.name,
-          {
-            id: p.id,
-            type: p.type,
-            [p.type]: p.options
-              ? { options: p.options.map((name) => ({ name })) }
-              : p.relationDataSourceId
-                ? { data_source_id: p.relationDataSourceId }
-                : {},
-          },
-        ]),
-      ),
-    });
-  });
+  return vi.fn(fixtureTransport());
 }
 it('runs schema validation before fetching and normalizing the three datasets', async () => {
   const fetch = transport();

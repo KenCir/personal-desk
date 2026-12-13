@@ -7,12 +7,25 @@ import { fileURLToPath } from 'node:url';
 import { eq, sql } from 'drizzle-orm';
 import * as s from '@personal-desk/database/schema';
 import { createReadQueries } from '@personal-desk/database/queries';
-import { fixtureCollection, fixturePages, id, ids, time, later, status, date } from './fixtures';
+import {
+  fixtureCollection,
+  fixturePages,
+  fixtureTransport,
+  id,
+  ids,
+  time,
+  later,
+  status,
+  date,
+} from './fixtures';
 import { object, type CollectionRequest } from './types';
-import { synchronize, type Collection } from './sync';
+import { collectNotion, synchronize, type Collection } from './sync';
 import { applyPlan, readSnapshot, type LockGuard } from './writer';
 import { planSync } from './plan';
 import { readState } from './state';
+
+import { NotionCollector } from './collector';
+import { defaultMapping } from './config';
 
 const client = new PGlite();
 const db = drizzle(client, { schema: s });
@@ -137,7 +150,7 @@ it('only soft deletes validated explicit archived/trash entities, retaining chil
   object(pages.projects[0].properties).Status = status('Done');
   pages.projects[0].last_edited_time = later;
   await run(fixtureCollection(pages), later);
-  pages.projects[0].archived = true;
+  pages.projects[0].is_archived = true;
   pages.tasks[0].in_trash = true;
   pages.tasks[0].last_edited_time = later;
   const report = await run(fixtureCollection(pages), later);
@@ -155,7 +168,7 @@ it('only soft deletes validated explicit archived/trash entities, retaining chil
 it('rejects foreign-scope, older, and contradictory deletion signals', async () => {
   await run();
   const pages = fixturePages();
-  pages.projects[0].archived = true;
+  pages.projects[0].is_archived = true;
   pages.projects[0].parent = { type: 'data_source_id', data_source_id: id(999) };
   await run(fixtureCollection(pages), later);
   expect((await db.select().from(s.projects))[0].deletedAt).toBeNull();
@@ -164,7 +177,7 @@ it('rejects foreign-scope, older, and contradictory deletion signals', async () 
   await run(fixtureCollection(pages), later);
   expect((await db.select().from(s.projects))[0].deletedAt).toBeNull();
   pages.projects[0].last_edited_time = later;
-  pages.projects.push({ ...pages.projects[0], archived: false });
+  pages.projects.push({ ...pages.projects[0], is_archived: false });
   await run(fixtureCollection(pages), later);
   expect((await db.select().from(s.projects))[0].deletedAt).toBeNull();
 });
@@ -211,7 +224,10 @@ it('uses an overlapping incremental watermark and never advances it on partial o
   await run({ ...fixtureCollection(), fatal: true }, '2026-10-30T03:00:00Z');
   expect((await state()).watermark).toBe(later);
   await run(undefined, '2026-10-30T07:00:00Z', { collect, mode: 'incremental' });
-  expect(requests.at(-1)).toEqual({ mode: 'full' });
+  expect(requests.at(-1)).toEqual({
+    mode: 'full',
+    known: { areas: [id(1)], projects: [id(2)], tasks: [id(3), id(4)] },
+  });
 });
 
 it('dry run does not change entities, baseline, cursor, health or sync runs', async () => {
@@ -271,3 +287,131 @@ it('aborts saving on lock loss after collection and leaves the run for locked re
     (await db.select().from(s.syncRuns).where(eq(s.syncRuns.id, interrupted.id)))[0].error,
   ).toBe('interrupted_sync');
 });
+
+it.each(['is_archived', 'in_trash'] as const)(
+  'restores only a scoped %s removal with stable identity and history',
+  async (flag) => {
+    await run();
+    const pages = fixturePages();
+    pages.projects[0].last_edited_time = later;
+    object(pages.projects[0].properties).Status = status('Done');
+    await run(fixtureCollection(pages), later);
+    const [before] = await db.select().from(s.projects);
+    const history = await activities();
+    pages.projects[0][flag] = true;
+    await run(fixtureCollection(pages), later);
+    expect((await db.select().from(s.projects))[0].deletedAt).not.toBeNull();
+    pages.projects[0][flag] = false;
+    // Same projects data source in a different integration tuple has no restoration authority.
+    await run(fixtureCollection(pages), later, { ids: { ...ids, tasks: id(997) } });
+    expect((await db.select().from(s.projects))[0].deletedAt).not.toBeNull();
+    expect((await run(fixtureCollection(pages), later)).status).toBe('success');
+    await run(fixtureCollection(pages), later);
+    expect((await db.select().from(s.projects))[0]).toMatchObject({
+      id: before.id,
+      slug: before.slug,
+      deletedAt: null,
+    });
+    expect(await activities()).toEqual(history);
+  },
+);
+
+it('does not import initially archived projects or delete projects from an unobserved scope', async () => {
+  const pages = fixturePages();
+  pages.projects[0].is_archived = true;
+  pages.tasks = [];
+  await run(fixtureCollection(pages));
+  expect(await db.select().from(s.projects)).toEqual([]);
+  await run();
+  await run(fixtureCollection(pages), later, { ids: { ...ids, tasks: id(998) } });
+  expect((await db.select().from(s.projects))[0].deletedAt).toBeNull();
+});
+
+it.each([false, true])(
+  'rejects capped pagination atomically and recovers (existing baseline %s)',
+  async (established) => {
+    if (established) await run();
+    const before = await readSnapshot(db);
+    const checkpoint = await state();
+    const pages = fixturePages();
+    pages.projects[0].last_edited_time = later;
+    object(pages.projects[0].properties).Status = status('Done');
+    const normal = fixtureTransport(pages);
+    let capped = true;
+    let taskQueries = 0;
+    const collect = async (request: CollectionRequest) => {
+      expect(request.mode).toBe(established ? 'incremental' : 'full');
+      const client = new NotionCollector('test', {
+        intervalMs: 0,
+        fetch: async (url, init) => {
+          if (capped && url.endsWith(ids.tasks + '/query')) {
+            taskQueries++;
+            const first = taskQueries === 1;
+            return Response.json({
+              results: [],
+              has_more: first || established,
+              next_cursor: first ? 'next' : 'next-again',
+              request_status: { type: first ? 'complete' : 'incomplete' },
+            });
+          }
+          return normal(url, init);
+        },
+      });
+      return collectNotion(client, ids, defaultMapping, request);
+    };
+    const failed = await run(undefined, later, { collect, mode: 'incremental' });
+    expect(failed.status).toBe('failed');
+    expect(failed.issues).toContainEqual({ code: 'notion_query_incomplete' });
+    expect(taskQueries).toBe(2);
+    expect(await readSnapshot(db)).toEqual(before);
+    expect(await activities()).toEqual([]);
+    expect(await state()).toEqual(checkpoint);
+    expect((await db.select().from(s.integrations))[0].status).toBe('error');
+    expect((await db.select().from(s.syncRuns)).filter((r) => r.status === 'failed')).toHaveLength(
+      1,
+    );
+    capped = false;
+    expect((await run(undefined, later, { collect, mode: 'incremental' })).status).toBe('success');
+    expect((await state()).watermark).toBe(later);
+    expect(await activities()).toHaveLength(established ? 1 : 0);
+  },
+);
+
+it.each([403, 404, 200])(
+  'reconciles missing pages using explicit trash evidence (HTTP %i)',
+  async (statusCode) => {
+    await run();
+    const pages = fixturePages();
+    const [missing] = pages.projects.splice(0);
+    missing.in_trash = true;
+    missing.last_edited_time = later;
+    const normal = fixtureTransport(pages);
+    const fetch = vi.fn(async (url: string, init: RequestInit) =>
+      url.endsWith('/pages/' + id(2))
+        ? Response.json(statusCode === 200 ? missing : {}, { status: statusCode })
+        : normal(url, init),
+    );
+    const result = await run(undefined, later, {
+      collect: (req) =>
+        collectNotion(
+          new NotionCollector('test', { fetch, intervalMs: 0 }),
+          ids,
+          defaultMapping,
+          req,
+        ),
+    });
+    expect(result.status).toBe('success');
+    expect('deleted' in result && result.deleted).toBe(statusCode === 200 ? 1 : 0);
+    if (statusCode !== 200)
+      expect('warnings' in result && result.warnings).toContainEqual({
+        code:
+          statusCode === 403
+            ? 'missing_page_forbidden_retained'
+            : 'missing_page_not_found_retained',
+        source: 'projects',
+        externalId: id(2),
+      });
+    expect((await db.select().from(s.projects))[0].deletedAt === null).toBe(statusCode !== 200);
+    expect(await activities()).toEqual([]);
+  },
+);
