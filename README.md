@@ -8,7 +8,7 @@ Docker Compose は開発・隔離検証に使用します。配布イメージ�
 
 ## 起動
 
-CIと同じNode.js 26.15.0、pnpm 12.16.1を使用します。依存関係は既存Lockfileに固定します。
+CIと同じNode.js 26.15.0、pnpm 12.29.0を使用します。依存関係は既存Lockfileに固定します。
 
 ```sh
 pnpm install --frozen-lockfile
