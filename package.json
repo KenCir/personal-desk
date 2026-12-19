@@ -25,7 +25,7 @@
     "notion:worker": "pnpm --filter @personal-desk/worker start"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "0.5.13",
+    "@electric-sql/pglite": "0.6.3",
     "@playwright/test": "^1.66.0",
     "@testing-library/jest-dom": "7.0.1",
     "@testing-library/react": "^16.3.3",
