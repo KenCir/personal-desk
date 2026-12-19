@@ -21,7 +21,9 @@ function fixture(changeIndex = () => {}, changeImage = () => {}) {
     'RELEASE_TAG=sha-' +
     sha +
     '\n' +
-    ['WEB', 'WORKER', 'MAINTENANCE'].map((role) => role + '_DIGEST=' + digest).join('\n');
+    ['WEB', 'WORKER', 'MAINTENANCE', 'POSTGRES']
+      .map((role) => role + '_DIGEST=' + digest)
+      .join('\n');
   const fields = readRelease(content, sha);
   const inspect = (args) => {
     if (args[0] === '--raw') return raw;
@@ -76,14 +78,15 @@ test('requires a successful publish from the upstream workflow and commit', () =
   ])
     assert.throws(() => verifyRun({ ...run, ...change }, sha));
 });
-test('verifies all three immutable indexes and both native configurations', () => {
+test('verifies all four immutable indexes and both native configurations', () => {
   const { fields, inspect } = fixture();
   const reads = [];
   verifyImages(fields, sha, (args) => {
     reads.push(args.at(-1));
     return inspect(args);
   });
-  assert.equal(new Set(reads).size, 9);
+  assert.equal(new Set(reads).size, 12);
+  assert.throws(() => verifyImages({ ...fields, POSTGRES_DIGEST: child }, sha, inspect));
   assert.throws(() => verifyImages({ ...fields, MAINTENANCE_DIGEST: child }, sha, inspect));
   assert.throws(() =>
     verifyImages(fields, sha, (args) => {

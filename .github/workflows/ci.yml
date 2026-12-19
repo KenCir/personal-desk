@@ -74,20 +74,6 @@ jobs:
     name: E2E
     runs-on: ubuntu-26.04
     timeout-minutes: 25
-    services:
-      postgres:
-        image: postgres:18.7-alpine3.25@sha256:28d7b78a525431923d3d0131e6c35b0daea76c6f05d764fecfadc72f6203e607
-        env:
-          POSTGRES_USER: ci
-          POSTGRES_PASSWORD: ci-only-password
-          POSTGRES_DB: personal_desk_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U ci -d personal_desk_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       # Disposable service container credentials, never repository secrets.
       DATABASE_URL: postgresql://ci:ci-only-password@127.0.0.1:5432/personal_desk_ci
@@ -111,6 +97,13 @@ jobs:
         run: pnpm build
       - name: Mock E2E
         run: pnpm test:e2e
+      - name: Start the patched PostgreSQL image with an empty CI database
+        run: |
+          docker build -t desk-postgres:ci docker/postgres
+          docker run -d --rm --name desk-postgres-ci -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci-only-password \
+            -e POSTGRES_DB=personal_desk_ci desk-postgres:ci
+          timeout 60 bash -c 'until docker exec desk-postgres-ci pg_isready -h 127.0.0.1 -U ci -d personal_desk_ci; do sleep 1; done'
       - name: Migrate the disposable CI database
         run: pnpm db:migrate
       - name: PostgreSQL 18 schema and read query checks
