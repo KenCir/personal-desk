@@ -1,6 +1,6 @@
 # Dependency validation CI
 
-CI 成功後の main push のみ Publish GHCR release が起動する。Ubuntu 24.04 の amd64/arm64 ネイティブ Runner ごとに Buildx のローカル BuildKit レイヤーキャッシュを使用し、Fixture による Docker ライフサイクルテスト済みの Image を stage タグで転送する。両方の成功後に全6 child digest と両 platform の PostgreSQL を検査し、通過した child から同一 SHA の manifest を組み立て、platform と各 child の revision/source を検査する。成功した run の release.env が3つの digest の組である。途中失敗時は配布せず同じ run を再実行する。既存 SHA タグは検査のみ行う。各 child digest が今回試験した stage の digest と一致する場合だけ release.env を発行する。公開途中で失敗した場合は同じ run の失敗 job のみを再実行する。再ビルドによる digest 不一致は上書きせず、既存成果物を照合するか新しい commit でリリースする。
+CI 成功後の main push のみ Publish GHCR release が起動する。Ubuntu 24.04 の amd64/arm64 ネイティブ Runner ごとに Buildx のローカル BuildKit レイヤーキャッシュを使用し、Fixture による Docker ライフサイクルテスト済みの Image を stage タグで転送する。両方の成功後にPostgreSQL を含む全8 child digest を検査し、通過した child から同一 SHA の manifest を組み立て、platform と各 child の revision/source を検査する。成功した run の release.env が4つの digest の組である。途中失敗時は配布せず同じ run を再実行する。既存 SHA タグは検査のみ行う。各 child digest が今回試験した stage の digest と一致する場合だけ release.env を発行する。公開途中で失敗した場合は同じ run の失敗 job のみを再実行する。再ビルドによる digest 不一致は上書きせず、既存成果物を照合するか新しい commit でリリースする。
 
 `CI` runs for every pull request (including Renovate and forks), pushes to `main`, and manual dispatch. It uses `contents: read`, does not persist checkout credentials, and never uses `pull_request_target` or repository secrets. Repository rules and auto-merge are not changed by this workflow.
 
@@ -17,7 +17,7 @@ All external actions use official release commit SHAs, with version comments. Re
 
 ## Production Docker validation
 
-Each native **Docker and OS audit** job builds the Web and Worker multi-stage images and the explicit maintenance target, then runs `node scripts/ci/docker.mjs`. It uses only generated disposable credentials and a test-only Notion fetch preload; no real Notion request, VPS deployment, registry push, or repository secret is used. Production source guards and API endpoints are not weakened for tests.
+Each native **Docker and OS audit** job builds the Web, Worker, maintenance and patched PostgreSQL images, then runs `node scripts/ci/docker.mjs`. It uses only generated disposable credentials and a test-only Notion fetch preload; no real Notion request, VPS deployment, registry push, or repository secret is used. Production source guards and API endpoints are not weakened for tests.
 
 The job validates Compose, applies migrations twice, provisions separate roles, starts Web/PostgreSQL without Worker, checks readiness/static assets and role privileges, explicitly runs fixture Worker sync twice, verifies heartbeat and signal/lock recovery, tests database outage/recovery and named-volume persistence, then backs up and restores into a second empty project. Cleanup verifies the exact project label before deleting only the run's temporary volume. Logs/results are retained for seven days; env/config/dumps are not uploaded.
 

@@ -44,7 +44,7 @@ jobs:
         with:
           node-version-file: '.node-version'
           package-manager-cache: false
-      - name: Build and exercise the three native images
+      - name: Build and exercise the four native images
         run: |
           test "$(git rev-parse HEAD)" = "$DESK_BUILD_REVISION"
           node scripts/ci/docker.mjs
@@ -54,7 +54,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for role in web worker maintenance; do
+          for role in web worker maintenance postgres; do
             repo="ghcr.io/kencir/personal-desk-$role"
             image="$repo:sha-$DESK_BUILD_REVISION"
             test "$(docker inspect --format '{{.Architecture}}' "$image")" = "$ARCH"
@@ -81,10 +81,9 @@ jobs:
         run: |
           set -euo pipefail
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          pg=$(awk '$1 == "image:" && $2 ~ /^postgres:/ { print $2 }' compose.prod.yaml)
           for arch in amd64 arm64; do
-            inputs=$(jq -n --arg pg "$pg" '{postgres:$pg}')
-            for role in web worker maintenance; do
+            inputs='{}'
+            for role in web worker maintenance postgres; do
               repo="ghcr.io/kencir/personal-desk-$role"
               docker buildx imagetools inspect "$repo:stage-$GITHUB_RUN_ID-$arch" > stage.txt
               digest=$(awk '$1 == "Digest:" {print $2; exit}' stage.txt)
@@ -110,7 +109,7 @@ jobs:
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           tag="sha-$DESK_BUILD_REVISION"
           echo "RELEASE_TAG=$tag" > release.env
-          for role in web worker maintenance; do
+          for role in web worker maintenance postgres; do
             repo="ghcr.io/kencir/personal-desk-$role"
             ref="$repo:$tag"
             declare -A staged
