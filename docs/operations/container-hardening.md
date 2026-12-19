@@ -1,5 +1,7 @@
 # コンテナの更新とリリース判定（2026-12-10）
 
+> **2026-12-19 更新**　以下は 12 月 10 日時点の検証記録。現在は [PostgreSQL の共通 Dockerfile](../../docker/postgres/Dockerfile) で公式イメージの digest を固定し、krb5-libs の修正版を要求する。BusyBox の修正版が両 CPU に揃わないため、BusyBox を削除し、起動に必要なシェルとコマンドを個別に導入する。開発・E2E とも同じ Dockerfile を使う。Publish は PostgreSQL を含む 4 イメージ、計 8 child を検査し、4 つの index digest を [リリース検証](production.md) の対象にする。
+
 既存のアプリケーション修復を含むローカル候補を Node 26.15.0 と Debian 13 に更新した。修正版を配布している重大 OS 脆弱性は解消した。GHCR のリリース digest を確定するのは、別途承認された push 後に、同一コミットの CI と Publish が成功した時点となる。
 
 開始時の main、HEAD、origin/main、リモート main はすべて `f1f03ca7868244dd78d7731511e73e5f3a14bc60`。PR #38 の Next.js 更新を含む前回の未コミット修復の上で作業した。[前回の修復と k3s 受入条件](review-remediation.md)

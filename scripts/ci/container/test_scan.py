@@ -90,11 +90,17 @@ class AuditTests(unittest.TestCase):
             "@types/node"
         ]
         self.assertEqual(types.lstrip("^").split(".")[0], node.split(".")[0])
-        pg = [
-            re.findall(r"^\s*image: (postgres:[^\s]+)$", Path(f).read_text(), re.M)
-            for f in ("compose.prod.yaml", "compose.yaml", ".github/workflows/ci.yml")
-        ]
-        self.assertEqual(pg[0], pg[1])
-        self.assertEqual(pg[0], pg[2])
-        self.assertEqual(len(pg[0]), 1)
-        self.assertRegex(pg[0][0], r"^postgres:18\.[\w.-]+@sha256:[0-9a-f]{64}$")
+        postgres = Path("docker/postgres/Dockerfile").read_text().splitlines()[0]
+        self.assertRegex(
+            postgres, r"^FROM postgres:18\.\d+-alpine[\d.]+@sha256:[0-9a-f]{64} AS os-base$"
+        )
+        self.assertIn("build: ./docker/postgres", Path("compose.yaml").read_text())
+        self.assertIn(
+            "docker build -t desk-postgres:ci docker/postgres",
+            Path(".github/workflows/ci.yml").read_text(),
+        )
+        self.assertIn(
+            "ghcr.io/kencir/personal-desk-postgres:${RELEASE_TAG:?"
+            "Set an immutable release identifier}@${POSTGRES_DIGEST:?Run release verification}",
+            Path("compose.prod.yaml").read_text(),
+        )

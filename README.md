@@ -8,7 +8,7 @@ Docker Compose は開発・隔離検証に使用します。配布イメージ�
 
 ## 起動
 
-CIと同じNode.js 26.15.0、pnpm 12.16.1を使用します。依存関係は既存Lockfileに固定します。
+CIと同じNode.js 26.15.0、pnpm 12.29.0を使用します。依存関係は既存Lockfileに固定します。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -41,11 +41,11 @@ Projectの例: `/projects/personal-desk`。外部リンクは公開サービス�
 
 ## 開発用PostgreSQL
 
-開発・CIの標準はPostgreSQL 18（`postgres:18.7-alpine3.25`、index digest 固定）です。Docker Composeが利用できる環境で実行してください。既存17系のデータが必要な場合は、起動前に下記の移行手順を確認してください。
+開発・CIの標準はPostgreSQL 18（[共通 Dockerfile](docker/postgres/Dockerfile) で `postgres:18.7-alpine3.25` の digest を固定し、OS パッケージを修正）です。Docker Composeが利用できる環境で実行してください。既存17系のデータが必要な場合は、起動前に下記の移行手順を確認してください。
 
 ```sh
 # 初回のみ .env.example を .env にコピーし、必要なら接続情報を変更
-docker compose up -d postgres
+docker compose up -d --build postgres
 pnpm db:migrate
 ```
 

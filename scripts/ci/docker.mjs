@@ -73,7 +73,7 @@ writeFileSync(
   localImages,
   JSON.stringify({
     services: Object.fromEntries(
-      ['web', 'worker'].map((role) => [
+      ['web', 'worker', 'postgres'].map((role) => [
         role,
         { image: 'ghcr.io/kencir/personal-desk-' + role + ':' + release },
       ]),
@@ -84,6 +84,7 @@ const env = {
   ...process.env,
   RELEASE_TAG: release,
   // The base file requires registry digests. Only this disposable project's override uses local build tags.
+  POSTGRES_DIGEST: 'sha256:' + '0'.repeat(64),
   WEB_DIGEST: 'sha256:' + '0'.repeat(64),
   WORKER_DIGEST: 'sha256:' + '0'.repeat(64),
   DESK_COMPOSE_FILE: deployedCompose,
@@ -227,23 +228,6 @@ try {
   run('docker', ['version']);
   run('docker', ['compose', 'version']);
   const config = JSON.parse(dc('--profile', 'worker', 'config', '--format', 'json'));
-  // Classic Docker stores only one platform per index locally. For an explicitly
-  // selected platform, exercise its immutable child in the disposable project.
-  const platform = process.env.DOCKER_DEFAULT_PLATFORM;
-  if (platform) {
-    assert.match(platform, /^linux\/(amd64|arm64)$/);
-    const ref = config.services.postgres.image;
-    assert.match(ref, /@sha256:[0-9a-f]{64}$/);
-    const index = JSON.parse(run('docker', ['buildx', 'imagetools', 'inspect', '--raw', ref]));
-    const children = index.manifests.filter(
-      (m) => m.platform.os + '/' + m.platform.architecture === platform,
-    );
-    assert.equal(children.length, 1);
-    assert.match(children[0].digest, /^sha256:[0-9a-f]{64}$/);
-    const overrides = JSON.parse(readFileSync(localImages, 'utf8'));
-    overrides.services.postgres = { image: ref.split('@')[0] + '@' + children[0].digest };
-    writeFileSync(localImages, JSON.stringify(overrides));
-  }
   assert.deepEqual(Object.keys(config.services).sort(), ['postgres', 'web', 'worker']);
   assert.equal((config.services.postgres.ports ?? []).length, 0);
   assert.deepEqual(config.services.worker.profiles, ['worker']);
@@ -251,7 +235,8 @@ try {
   assert.equal(config.services.worker.environment.NOTION_WORKER_ENABLED, 'false');
   assert.equal(config.networks.database.internal, true);
   evidence.push('Compose config validated; DB unpublished; Worker opt-in');
-  for (const role of ['web', 'worker', 'maintenance']) {
+  const roles = ['web', 'worker', 'maintenance', 'postgres'];
+  for (const role of roles) {
     const image = `ghcr.io/kencir/personal-desk-${role}:${release}`;
     if (role !== 'maintenance') {
       assert.equal(config.services[role].image, image);
@@ -265,7 +250,11 @@ try {
       '--no-cache-filter',
       'os-base',
       '--file',
-      role === 'web' ? 'apps/web/Dockerfile' : 'apps/worker/Dockerfile',
+      role === 'postgres'
+        ? 'docker/postgres/Dockerfile'
+        : role === 'web'
+          ? 'apps/web/Dockerfile'
+          : 'apps/worker/Dockerfile',
       '--target',
       role === 'maintenance' ? role : 'runtime',
       '--label',
@@ -275,38 +264,34 @@ try {
       '--tag',
       image,
       ...(revision ? ['--tag', `ghcr.io/kencir/personal-desk-${role}:sha-${revision}`] : []),
-      '.',
+      role === 'postgres' ? 'docker/postgres' : '.',
     ]);
   }
   writeFileSync(
     join(artifactDir, 'images.json'),
     JSON.stringify(
-      {
-        ...Object.fromEntries(
-          ['web', 'worker', 'maintenance'].map((role) => [
-            role,
-            `ghcr.io/kencir/personal-desk-${role}:${release}`,
-          ]),
-        ),
-        postgres: config.services.postgres.image,
-      },
+      Object.fromEntries(
+        roles.map((role) => [role, `ghcr.io/kencir/personal-desk-${role}:${release}`]),
+      ),
       null,
       2,
     ),
   );
-  evidence.push('Web/Worker/maintenance images built');
-  for (const role of ['web', 'worker', 'maintenance']) {
+  evidence.push('Web/Worker/maintenance/PostgreSQL images built');
+  for (const role of roles) {
     const image = `ghcr.io/kencir/personal-desk-${role}:${release}`;
     const [metadata] = JSON.parse(run('docker', ['image', 'inspect', image]));
-    assert.equal(metadata.Config.User, 'node');
-    assert.equal(run('docker', ['run', '--rm', '--entrypoint', 'id', image, '-u']), '1000');
+    if (role !== 'postgres') {
+      assert.equal(metadata.Config.User, 'node');
+      assert.equal(run('docker', ['run', '--rm', '--entrypoint', 'id', image, '-u']), '1000');
+    }
     assert.ok(!containsSecret(JSON.stringify(metadata)), 'image metadata secret leak');
     assert.ok(
       !containsSecret(run('docker', ['history', '--no-trunc', image])),
       'image history secret leak',
     );
   }
-  evidence.push('All image targets run as UID 1000; metadata/history contain no generated secrets');
+  evidence.push('Node images run as UID 1000; metadata/history contain no generated secrets');
   dc('up', '-d', '--wait', 'postgres');
   operations('migrate');
   operations('migrate');

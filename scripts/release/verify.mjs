@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 
 const repository = 'KenCir/personal-desk';
 const source = 'https://github.com/' + repository;
-const roles = ['web', 'worker', 'maintenance'];
+const roles = ['web', 'worker', 'maintenance', 'postgres'];
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const execute = (cmd, args) =>
   execFileSync(cmd, args, { encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -19,7 +19,7 @@ export function readRelease(contents, sha) {
   const fields = Object.fromEntries(lines.map((line) => line.split('=')));
   const expectedKeys = ['RELEASE_TAG', ...roles.map((role) => role.toUpperCase() + '_DIGEST')];
   if (
-    lines.length !== 4 ||
+    lines.length !== expectedKeys.length ||
     fields.RELEASE_TAG !== 'sha-' + sha ||
     !lines.every((line) => expectedKeys.some((key) => line === key + '=' + fields[key])) ||
     !expectedKeys.slice(1).every((key) => digestPattern.test(fields[key] ?? ''))
