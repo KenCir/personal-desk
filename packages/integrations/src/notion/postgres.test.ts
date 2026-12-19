@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'drizzle-orm';
@@ -143,6 +144,47 @@ describe.skipIf(!testUrl)('Notion sync on disposable PostgreSQL 18', () => {
       expect(report.issues).toEqual([{ code: 'notion_lock_lost' }]);
     });
     expect(await connection.db.select().from(s.projects)).toEqual([]);
+  });
+
+  it('rejects a newer database for CLI preflight and manual/worker writes before collection', async () => {
+    const cwd = fileURLToPath(new URL('../../', import.meta.url));
+    const check = () =>
+      spawnSync(process.execPath, ['--import', 'tsx', 'src/notion/cli.ts', '--check-db'], {
+        cwd,
+        env: { ...process.env, DATABASE_URL: url },
+        encoding: 'utf8',
+      });
+    expect(check().status).toBe(0);
+    await connection.db.execute(
+      sql`insert into drizzle.__drizzle_migrations(hash,created_at) values ('next-release',4000000000000)`,
+    );
+    try {
+      const cli = check();
+      expect(cli.status).toBe(1);
+      expect(cli.stdout).toMatch(/"ready":\s*false/);
+      const fetch = vi.fn();
+      vi.stubGlobal('fetch', fetch);
+      for (const trigger of ['worker', 'manual'] as const) {
+        const target = new URL(url);
+        const result = await runNotionSync({
+          url,
+          target: target.host + target.pathname,
+          ids,
+          mapping: defaultMapping,
+          trigger,
+          token: 'fixture',
+          dryRun: false,
+        });
+        expect(result.status).toBe('failed');
+        expect(result.issues).toContainEqual({ code: 'migration_required_before_sync' });
+      }
+      expect(fetch).not.toHaveBeenCalled();
+      expect(await connection.db.select().from(s.syncRuns)).toEqual([]);
+    } finally {
+      await connection.db.execute(
+        sql`delete from drizzle.__drizzle_migrations where hash='next-release'`,
+      );
+    }
   });
 
   it('manual CLI and Worker share the same runtime lock before any Notion request', async () => {

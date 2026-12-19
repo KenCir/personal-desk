@@ -17,6 +17,7 @@ import {
 } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import {
+  isUuid,
   activityLimit,
   activityPage,
   importances,
@@ -31,8 +32,6 @@ import * as s from './schema';
 // Both postgres-js and PGlite implement the same Drizzle query builder.
 type ReadDatabase = Pick<PgDatabase<PgQueryResultHKT, typeof s>, 'select'>;
 const liveProject = and(eq(s.projects.id, s.resources.projectId), isNull(s.projects.deletedAt));
-const uuid = (value: string) =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const literalSearch = (value: string) => `%${value.trim().replace(/[\\%_]/g, '\\$&')}%`;
 
 export function createReadQueries(db: ReadDatabase): DeskReader {
@@ -54,7 +53,7 @@ export function createReadQueries(db: ReadDatabase): DeskReader {
       .leftJoin(s.areas, and(eq(s.projects.areaId, s.areas.id), isNull(s.areas.deletedAt)));
 
   async function getProjects(filters: ProjectQuery = {}) {
-    if (filters.areaId && !uuid(filters.areaId)) return [];
+    if (filters.areaId && !isUuid(filters.areaId)) return [];
     const search = filters.search?.trim();
     const rows = await projects().where(
       and(
@@ -79,7 +78,7 @@ export function createReadQueries(db: ReadDatabase): DeskReader {
     return rows[0] ?? null;
   }
   async function getNextMilestone(projectId?: string) {
-    if (projectId && !uuid(projectId)) return null;
+    if (projectId && !isUuid(projectId)) return null;
     const rows = await db
       .select({
         id: s.milestones.id,
@@ -107,7 +106,7 @@ export function createReadQueries(db: ReadDatabase): DeskReader {
     return rows[0] ?? null;
   }
   async function getResources(projectId: string) {
-    if (!uuid(projectId)) return [];
+    if (!isUuid(projectId)) return [];
     return db
       .select({
         id: s.resources.id,
@@ -128,10 +127,10 @@ export function createReadQueries(db: ReadDatabase): DeskReader {
   }
   async function getActivities(query: ActivityQuery = {}) {
     const limit = activityLimit(query.limit);
-    if (query.projectId && !uuid(query.projectId)) return { items: [], nextCursor: null };
+    if (query.projectId && !isUuid(query.projectId)) return { items: [], nextCursor: null };
     if (
       query.cursor &&
-      (!uuid(query.cursor.id) || !Number.isFinite(Date.parse(query.cursor.occurredAt)))
+      (!isUuid(query.cursor.id) || !Number.isFinite(Date.parse(query.cursor.occurredAt)))
     )
       throw new Error('Invalid activity cursor');
     const search = query.search?.trim();

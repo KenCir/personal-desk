@@ -5,12 +5,17 @@ import { NotionSyncError, sourceKinds, type SourceIds, type SourceKind } from '.
 import type { WriteTransaction } from './writer';
 
 export const cursorScope = 'notion.sync.v1';
+export function archiveMarkerKey(source: SourceKind, externalId: string, id: string) {
+  return [source, externalId, id].join('/');
+}
 export interface SyncState {
   version: 1;
   fingerprint: string;
   baselineAt: string | null;
   lastFullAt: string | null;
   revision: number;
+  // Source kind / external ID / internal ID -> deleted_at written by this integration. Legacy rows have no restoration authority.
+  archivedBySync?: Record<string, string>;
   known: Record<SourceKind, string[]>;
   retryNotBefore: string | null;
 }
@@ -70,6 +75,13 @@ export async function readState(
     !validDate(state.lastFullAt) ||
     !validDate(state.retryNotBefore) ||
     !validDate(row.cursor) ||
+    (state.archivedBySync !== undefined &&
+      (!state.archivedBySync ||
+        typeof state.archivedBySync !== 'object' ||
+        Array.isArray(state.archivedBySync) ||
+        Object.values(state.archivedBySync).some(
+          (value) => typeof value !== 'string' || !validDate(value),
+        ))) ||
     !state.known ||
     sourceKinds.some(
       (kind) =>
@@ -82,6 +94,7 @@ export async function readState(
       state: {
         ...emptyState(fingerprint),
         known: state.known,
+        archivedBySync: state.archivedBySync,
         revision: state.revision,
         retryNotBefore: state.retryNotBefore,
       },

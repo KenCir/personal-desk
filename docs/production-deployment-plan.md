@@ -1,5 +1,8 @@
 # KAGOYA VPS Production実装計画
 
+> 履歴資料。2026年12月10日に本番方針を k3s に変更した。現行の判断は[修復記録](operations/review-remediation.md)を参照。
+
+
 作成日: 2026-11-04（Asia/Tokyo）。基準main: `b4f19c3f82c789c79d35ee852b2e1efbd5381088`。
 作成時に`git ls-remote origin refs/heads/main`、`HEAD`、`origin/main`の一致を確認した。
 

@@ -2,6 +2,8 @@ import { NotionCollector, inspectSchema, validateSchemas, type SchemaReport } fr
 import { normalizeBatch } from './normalize';
 import {
   sourceKinds,
+  object,
+  notionId,
   safeIssue,
   type Issue,
   type Mapping,
@@ -37,6 +39,7 @@ export async function collectNotion(
   const schemas: SchemaReport[] = [];
   const pages: Record<SourceKind, unknown[]> = { areas: [], projects: [], tasks: [] };
   const issues: Issue[] = [];
+  const missingPageWarnings: Issue[] = [];
   try {
     for (const kind of sourceKinds)
       schemas.push(inspectSchema(await client.getDataSource(ids[kind]), kind, ids[kind]));
@@ -60,8 +63,21 @@ export async function collectNotion(
         Object.values(validation.resolved[kind]),
         request,
       );
+    if (request?.mode === 'full' && request.known) {
+      for (const kind of sourceKinds) {
+        const listed = new Set(pages[kind].map((page) => notionId(object(page).id)));
+        for (const id of request.known[kind]) {
+          if (listed.has(id)) continue;
+          const observation = await client.getMissingPage(id);
+          if (observation.page) pages[kind].push(observation.page);
+          else
+            missingPageWarnings.push({ code: observation.warning, source: kind, externalId: id });
+        }
+      }
+    }
     const batch = normalizeBatch(pages, validation.resolved, mapping, ids);
     batch.issues.unshift(...issues);
+    batch.missingPageWarnings = missingPageWarnings;
     return { schemas, batch, fatal: false };
   } catch (error) {
     return {
@@ -125,6 +141,7 @@ export async function synchronize(
     run = options.dryRun ? null : await startRun(options.db, options.ids, startedAt, applyOptions);
     collection = await options.collect({
       mode,
+      ...(mode === 'full' && integration ? { known: state.known } : {}),
       ...(mode === 'incremental' && watermark
         ? {
             since: new Date(Date.parse(watermark) - (options.overlapMs ?? 120000)).toISOString(),

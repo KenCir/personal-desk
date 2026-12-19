@@ -1,14 +1,14 @@
 # Personal Desk
 
-本番は GHCR の web・worker・maintenance を同じ SHA と digest で pull します。配置ディレクトリで `node scripts/docker/operations.mjs migrate`、続いて `roles` を実行します。環境変数・初回起動・Worker 操作は[本番手順](docs/operations/production.md)、dump と隔離復元は[バックアップ手順](docs/operations/backup-restore.md)を参照してください。
+本番配置先は KAGOYA VPS の既存 k3s クラスタです。GHCR の Web・Worker・maintenance を同じ成功 Publish の digest で固定し、`KenCir/k3s-infrastructure` と Argo CD で管理する予定です。現在は本番未配置です。[修復記録・k3s 引き継ぎ](docs/operations/review-remediation.md)・[コンテナ監査とリリース判定](docs/operations/container-hardening.md)
 
-KAGOYA VPS向けProduction Docker構成は[運用手順](docs/operations/production.md)、[Backup/Restore](docs/operations/backup-restore.md)、[実装・検証状況](docs/operations/validation.md)を参照してください。`compose.prod.yaml`は開発用`compose.yaml`と混ぜず単独で使用し、Workerは明示起動します。
+Docker Compose は開発・隔離検証に使用します。配布イメージを使う場合は[隔離起動手順](docs/operations/production.md)、バックアップと別 Project への復元は[復元手順](docs/operations/backup-restore.md)を参照してください。
 
 プロジェクト、今日の予定、アクティビティ、インフラをまとめて確認する個人向けワークスペースです。v0.1は**閲覧専用**で、MockとPostgreSQLのRead Data Sourceを切り替えられます。開発時の既定はMock、Productionでは明示指定が必要です。
 
 ## 起動
 
-CIと同じNode.js 26.13.0、pnpm 12.16.1を使用します。依存関係は既存Lockfileに固定します。
+CIと同じNode.js 26.15.0、pnpm 12.29.0を使用します。依存関係は既存Lockfileに固定します。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -41,11 +41,11 @@ Projectの例: `/projects/personal-desk`。外部リンクは公開サービス�
 
 ## 開発用PostgreSQL
 
-開発・CIの標準はPostgreSQL 18（`postgres:18-alpine`）です。Docker Composeが利用できる環境で実行してください。既存17系のデータが必要な場合は、起動前に下記の移行手順を確認してください。
+開発・CIの標準はPostgreSQL 18（[共通 Dockerfile](docker/postgres/Dockerfile) で `postgres:18.7-alpine3.25` の digest を固定し、OS パッケージを修正）です。Docker Composeが利用できる環境で実行してください。既存17系のデータが必要な場合は、起動前に下記の移行手順を確認してください。
 
 ```sh
 # 初回のみ .env.example を .env にコピーし、必要なら接続情報を変更
-docker compose up -d postgres
+docker compose up -d --build postgres
 pnpm db:migrate
 ```
 
@@ -64,7 +64,7 @@ pnpm db:migrate
 
 [PostgreSQL公式のMajor Upgrade手順](https://www.postgresql.org/docs/18/upgrading.html)ではdump/restoreや`pg_upgrade`が必要です。単なるImage交換・ディレクトリ移動では17のデータを18に変換できません。`pg_upgrade`は旧新Binaryと事前検査が必要な別作業として扱い、元Volumeを共有するlink方式による自動Upgradeは行いません。外部Raspberry Piの既存PostgreSQL 18は、このCompose・移行手順の操作対象外です。
 
-Renovateは既存のDocker datasourceルールでComposeとCIのImageを追跡します。`18-alpine`は18系の更新を受け取るTagです。将来のMajor更新PRではVolume・データ移行を再確認し、Tagだけを変更して既存Volumeを流用しないでください。
+Renovateは既存のDocker datasourceルールでComposeとCIのImageを追跡します。PostgreSQL のパッチと index digest は Renovate の更新 PR で検証します。将来のMajor更新PRではVolume・データ移行を再確認し、Tagだけを変更して既存Volumeを流用しないでください。
 
 Schema変更時:
 

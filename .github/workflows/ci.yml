@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '26.13.0'
+          node-version-file: '.node-version'
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -52,8 +52,8 @@ jobs:
           pnpm exec prettier --check .github/workflows/ci.yml .github/security-audit-baseline.json scripts/ci
       - name: Unit and integration tests (fixtures only)
         run: pnpm test
-      - name: Audit policy tests
-        run: node --test scripts/ci/audit.test.mjs
+      - name: Audit policy and release verification tests
+        run: node --test scripts/ci/audit.test.mjs scripts/release/*.test.mjs
       - name: Production secret and health probe tests
         run: node --test scripts/docker/*.test.mjs
       - name: Production build
@@ -74,20 +74,6 @@ jobs:
     name: E2E
     runs-on: ubuntu-26.04
     timeout-minutes: 25
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_USER: ci
-          POSTGRES_PASSWORD: ci-only-password
-          POSTGRES_DB: personal_desk_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U ci -d personal_desk_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       # Disposable service container credentials, never repository secrets.
       DATABASE_URL: postgresql://ci:ci-only-password@127.0.0.1:5432/personal_desk_ci
@@ -97,7 +83,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '26.13.0'
+          node-version-file: '.node-version'
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -111,6 +97,13 @@ jobs:
         run: pnpm build
       - name: Mock E2E
         run: pnpm test:e2e
+      - name: Start the patched PostgreSQL image with an empty CI database
+        run: |
+          docker build -t desk-postgres:ci docker/postgres
+          docker run -d --rm --name desk-postgres-ci -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci-only-password \
+            -e POSTGRES_DB=personal_desk_ci desk-postgres:ci
+          timeout 60 bash -c 'until docker exec desk-postgres-ci pg_isready -h 127.0.0.1 -U ci -d personal_desk_ci; do sleep 1; done'
       - name: Migrate the disposable CI database
         run: pnpm db:migrate
       - name: PostgreSQL 18 schema and read query checks
@@ -132,25 +125,41 @@ jobs:
           retention-days: 7
 
   docker:
-    name: Docker
-    runs-on: ubuntu-26.04
-    timeout-minutes: 35
+    name: Docker and OS audit (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '26.13.0'
+          node-version-file: '.node-version'
           package-manager-cache: false
       - name: Build images and verify isolated Compose lifecycle
         # Only generated fixture secrets. No registry push, SSH or Notion traffic.
         run: node scripts/ci/docker.mjs
+      - name: Test OS audit policy and runtime pins
+        run: python3 -B -m unittest discover -s scripts/ci/container
+      - name: Install checksum-pinned Trivy
+        run: bash scripts/ci/container/install-trivy.sh
+      - name: Scan all four native images
+        env:
+          TRIVY_CACHE_DIR: ${{ runner.temp }}/trivy
+        run: python3 scripts/ci/container/scan.py "${{ matrix.arch }}" test-results/docker/images.json
       - name: Upload Docker evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: docker-validation
-          path: test-results/docker/
-          if-no-files-found: warn
+          name: docker-validation-${{ matrix.arch }}
+          path: |
+            test-results/docker/
+            test-results/container-scan/
+          if-no-files-found: error
           retention-days: 7

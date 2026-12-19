@@ -28,6 +28,7 @@ export const page = (id: string, kind: SourceKind, properties: JsonObject): Json
   created_time: '2026-10-01T00:00:00Z',
   last_edited_time: time,
   in_trash: false,
+  is_archived: false,
   properties,
 });
 export function fixtureSchemas() {
@@ -99,4 +100,37 @@ export function fixtureCollection(pages = fixturePages()) {
   const schemas = fixtureSchemas();
   const { resolved } = validateSchemas(schemas, defaultMapping, ids);
   return { schemas, batch: normalizeBatch(pages, resolved, defaultMapping, ids), fatal: false };
+}
+
+export function fixtureTransport(pages = fixturePages()) {
+  const schemas = fixtureSchemas();
+  return async (url: string, init?: RequestInit) => {
+    const kind = Object.entries(ids).find(([, id]) => url.includes(id))![0] as SourceKind;
+    if (url.endsWith('/query'))
+      return Response.json({
+        results: init?.body && JSON.parse(String(init.body)).is_archived ? [] : pages[kind],
+        has_more: false,
+        next_cursor: null,
+      });
+    const schema = schemas.find((s) => s.source === kind)!;
+    return Response.json({
+      object: 'data_source',
+      id: ids[kind],
+      parent: { database_id: schema.databaseId },
+      properties: Object.fromEntries(
+        schema.properties.map((p) => [
+          p.name,
+          {
+            id: p.id,
+            type: p.type,
+            [p.type]: p.options
+              ? { options: p.options.map((name) => ({ name })) }
+              : p.relationDataSourceId
+                ? { data_source_id: p.relationDataSourceId }
+                : {},
+          },
+        ]),
+      ),
+    });
+  };
 }

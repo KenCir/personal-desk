@@ -38,6 +38,24 @@
     {
       "matchPackageNames": ["ghcr.io/kencir/*"],
       "enabled": false
+    },
+    {
+      "matchManagers": ["dockerfile", "nodenv"],
+      "matchPackageNames": ["node"],
+      "groupName": "Node runtime and CI",
+      "groupSlug": "node-runtime",
+      "allowedVersions": "/^26\\./"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["@types/node"],
+      "allowedVersions": "/^26\\./"
+    },
+    {
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["postgres"],
+      "allowedVersions": "/^18\\./",
+      "groupName": "PostgreSQL 18 images"
     }
   ],
   "vulnerabilityAlerts": {

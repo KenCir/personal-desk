@@ -93,12 +93,14 @@ export interface NormalizedBatch {
   tasks: NormalizedTask[];
   fetched: Record<SourceKind, number>;
   issues: Issue[];
-  tombstones?: (SourceEntity & { source: SourceKind })[];
+  missingPageWarnings?: Issue[];
+  tombstones?: (SourceEntity & { source: SourceKind; reason: 'archive' | 'trash' })[];
 }
 export type SyncMode = 'full' | 'incremental';
 export interface CollectionRequest {
   mode: SyncMode;
   since?: string;
+  known?: Record<SourceKind, string[]>;
 }
 export type JsonObject = Record<string, unknown>;
 export function object(value: unknown): JsonObject {

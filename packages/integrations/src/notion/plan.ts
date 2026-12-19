@@ -1,7 +1,8 @@
 import { Temporal } from '@js-temporal/polyfill';
 import { v7 as uuidv7 } from 'uuid';
 import * as s from '@personal-desk/database/schema';
-import type { Issue, NormalizedBatch } from './types';
+import { archiveMarkerKey } from './state';
+import type { Issue, NormalizedBatch, SourceKind } from './types';
 
 export interface Snapshot {
   areas: (typeof s.areas.$inferSelect)[];
@@ -10,7 +11,7 @@ export interface Snapshot {
   milestones: (typeof s.milestones.$inferSelect)[];
   resources: (typeof s.resources.$inferSelect)[];
 }
-type Operation<T> = { action: 'create' | 'update' | 'refresh'; values: T };
+type Operation<T> = { action: 'create' | 'update' | 'refresh'; values: T; restoringFrom?: string };
 export interface Plan {
   areas: Operation<typeof s.areas.$inferInsert>[];
   projects: Operation<typeof s.projects.$inferInsert>[];
@@ -44,11 +45,17 @@ function differs(existing: object, values: object, omit: string[] = []) {
   );
 }
 function operation<T extends { id: string; updatedAt?: string }>(
-  old: object | undefined,
+  old: { deletedAt?: string | null } | undefined,
   values: T,
   now: string,
 ): Operation<T> {
   if (!old) return { action: 'create', values: { ...values, updatedAt: now } };
+  if (old.deletedAt)
+    return {
+      action: 'update',
+      values: { ...values, updatedAt: now, deletedAt: null },
+      restoringFrom: old.deletedAt,
+    };
   const changed = differs(old, values, ['syncedAt', 'sourceUpdatedAt', 'updatedAt']);
   return {
     action: changed ? 'update' : 'refresh',
@@ -88,6 +95,7 @@ export function planSync(
   snapshot: Snapshot,
   now: string,
   newId: () => string = uuidv7,
+  archivedBySync: Record<string, string> = {},
 ): Plan {
   const plan: Plan = {
     areas: [],
@@ -124,11 +132,20 @@ export function planSync(
   );
   const areaSlugs = new Set(snapshot.areas.map((r) => r.slug));
   const projectSlugs = new Set(snapshot.projects.map((r) => r.slug));
+  function requiresManualRestore(
+    source: SourceKind,
+    externalId: string,
+    old?: { id: string; deletedAt: string | null },
+  ) {
+    if (!old?.deletedAt) return false;
+    const marker = archivedBySync[archiveMarkerKey(source, externalId, old.id)];
+    return !sameValue('deletedAt', marker, old.deletedAt);
+  }
   const issue = (code: string, source: Issue['source'], externalId: string) =>
     plan.issues.push({ code, source, externalId });
   for (const value of batch.areas) {
     const old = areas.get(value.externalId);
-    if (old?.deletedAt) {
+    if (requiresManualRestore('areas', value.externalId, old)) {
       issue('existing_soft_deleted_entity', 'areas', value.externalId);
       continue;
     }
@@ -154,7 +171,7 @@ export function planSync(
   }
   for (const value of batch.projects) {
     const old = projects.get(value.externalId);
-    if (old?.deletedAt) {
+    if (requiresManualRestore('projects', value.externalId, old)) {
       issue('existing_soft_deleted_entity', 'projects', value.externalId);
       continue;
     }
@@ -270,7 +287,7 @@ export function planSync(
   }
   for (const value of batch.tasks) {
     const old = tasks.get(value.externalId);
-    if (old?.deletedAt) {
+    if (requiresManualRestore('tasks', value.externalId, old)) {
       issue('existing_soft_deleted_entity', 'tasks', value.externalId);
       continue;
     }

@@ -110,7 +110,7 @@ describe('Notion mapping and normalization', () => {
       'empty_title',
     ]);
     expect(batch.tombstones).toEqual([
-      { source: 'tasks', externalId: id(4), sourceUpdatedAt: time },
+      { source: 'tasks', externalId: id(4), sourceUpdatedAt: time, reason: 'trash' },
     ]);
   });
   it('requires explicit valid mapping/configuration and exact target identity', () => {

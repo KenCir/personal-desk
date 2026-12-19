@@ -1,10 +1,20 @@
 // Test-only preload. Production never imports this module or changes its API endpoint.
-import { fixturePages, fixtureSchemas, ids } from '../../packages/integrations/src/notion/fixtures';
-import type { SourceKind } from '../../packages/integrations/src/notion/types';
+import {
+  fixturePages,
+  fixtureSchemas,
+  ids,
+  status,
+  later,
+} from '../../packages/integrations/src/notion/fixtures';
+import { object, type SourceKind } from '../../packages/integrations/src/notion/types';
 
 if (process.env.DESK_DOCKER_TEST !== 'true' || process.env.NOTION_TOKEN !== 'fixture-only')
   throw new Error('fixture_preload_requires_test_credentials');
 const pages = fixturePages();
+if (process.env.DESK_FIXTURE_COMPLETE === 'true') {
+  pages.projects[0].last_edited_time = later;
+  object(pages.projects[0].properties).Status = status('Done');
+}
 const schemas = fixtureSchemas();
 globalThis.fetch = async (input, init) => {
   const url = String(input);
