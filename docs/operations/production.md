@@ -12,7 +12,7 @@ Secret Loaderは`*_FILE`必須、空・複数行・通常ENVとの競合を拒�
 
 ## 成功したリリースの照合
 
-運用者が選んだ同一コミットの Publish run ID と40文字 SHA を指定する。検証器は GitHub の成功した Publish から4行の artifact を取得し、GHCR の3つの index digest と6つの child の OS、architecture、source、revision を確認する。成果物の期限切れや一部のタグだけが残ったリリースは拒否する。出力した digest は将来の GitOps PR でも再利用できる。
+運用者が選んだ同一コミットの Publish run ID と40文字 SHA を指定する。検証器は GitHub の成功した Publish から5行の artifact を取得し、GHCR の4つの index digest と8つの child の OS、architecture、source、revision を確認する。成果物の期限切れや一部のタグだけが残ったリリースは拒否する。出力した digest は将来の GitOps PR でも再利用できる。
 
 ```sh
 export DESK_COMPOSE_FILE="$PWD/compose.yaml"
@@ -32,6 +32,8 @@ dc up -d --wait web
 ```
 
 管理 CLI も DB 変更前に照合する。CI は自ら作成した Project と一対一の `test-<id>` ローカルイメージを使う。Publish の各 native job では試験した同じイメージに SHA タグを付ける。
+
+PostgreSQL も同じリリースの `POSTGRES_DIGEST` で固定する。既存環境で変更する場合はバックアップと隔離復元を先に確認する。旧形式のリリースを再現する場合は、そのコミットの検証器と Compose を組にして使う。
 
 ## 検証・復元・停止
 
