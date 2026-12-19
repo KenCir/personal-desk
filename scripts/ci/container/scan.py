@@ -163,7 +163,7 @@ def main():
     failures = []
     for role, ref in refs.items():
         config_digest = None
-        if role == "postgres" or args.release_revision or "@" in ref:
+        if args.release_revision or "@" in ref:
             ref, config_digest = resolve_remote(ref, args.arch)
             subprocess.run(
                 ["docker", "pull", "--platform", "linux/" + args.arch, ref], check=True
@@ -175,7 +175,7 @@ def main():
             and (config_digest is None or image["Id"] == config_digest),
             "wrong platform or config",
         )
-        if args.release_revision and role != "postgres":
+        if args.release_revision:
             labels = image["Config"]["Labels"]
             require(
                 labels["org.opencontainers.image.revision"] == args.release_revision
