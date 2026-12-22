@@ -10,4 +10,4 @@ overrides:
   cross-spawn@^7.0.0: 7.1.2
   vite@7: 7.3.8
   zod@4: 4.6.7
-  '@esbuild-kit/core-utils@3.3.2>esbuild': 0.25.12
+  '@esbuild-kit/core-utils@3.3.2>esbuild': 0.28.2
