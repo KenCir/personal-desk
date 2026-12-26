@@ -6,7 +6,7 @@ allowBuilds:
   sharp: true
   unrs-resolver: true
 overrides:
-  '@typescript-eslint/typescript-estree@8.70.0>minimatch': 11.0.13
+  '@typescript-eslint/typescript-estree@8.70.0>minimatch': 11.0.22
   cross-spawn@^7.0.0: 7.1.2
   vite@7: 7.3.8
   zod@4: 4.6.7
