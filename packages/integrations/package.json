@@ -20,6 +20,6 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.13",
-    "tsx": "^4.23.16"
+    "tsx": "^4.23.18"
   }
 }
