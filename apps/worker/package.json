@@ -10,6 +10,6 @@
   "dependencies": {
     "@personal-desk/integrations": "workspace:*",
     "dotenv": "^18.0.10",
-    "tsx": "^4.23.16"
+    "tsx": "^4.23.18"
   }
 }
